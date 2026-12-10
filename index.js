@@ -76,69 +76,62 @@ app.delete('/api/employees/:id', async (req, res) => {
   }
 });
 
-// 5. DB-RESTRICTED CHATBOT ENDPOINT
+// 5. DB-RESTRICTED AI CHATBOT ENDPOINT (Grounded strictly on TiDB rows)
 app.post('/api/chat', async (req, res) => {
-  const question = (req.body.question || '').toLowerCase().trim();
+  const question = (req.body.question || '').trim();
   if (!question) {
     return res.json({ reply: 'Please ask a question about the employees database.' });
   }
 
   try {
-    const [rows] = await pool.query('SELECT * FROM employees ORDER BY id ASC');
-    if (rows.length === 0) {
-      return res.json({ reply: 'The employees database is currently empty.' });
-    }
-
-    // Strict Database-Only Query Interpreter
-    if (question.includes('how many') || question.includes('count') || question.includes('total employee')) {
-      return res.json({ reply: `There are currently ${rows.length} employee(s) in the database.` });
-    }
-
-    if (question.includes('highest') || question.includes('max salary') || question.includes('top paid')) {
-      const top = rows.reduce((a, b) => (Number(a.salary) > Number(b.salary) ? a : b));
-      return res.json({
-        reply: `Highest paid employee: ${top.first_name} ${top.last_name} (ID #${top.id}) in ${top.department} earning $${Number(top.salary).toLocaleString()}.`
-      });
-    }
-
-    if (question.includes('lowest') || question.includes('min salary')) {
-      const low = rows.reduce((a, b) => (Number(a.salary) < Number(b.salary) ? a : b));
-      return res.json({
-        reply: `Lowest paid employee: ${low.first_name} ${low.last_name} (ID #${low.id}) in ${low.department} earning $${Number(low.salary).toLocaleString()}.`
-      });
-    }
-
-    if (question.includes('average') || question.includes('avg')) {
-      const avg = rows.reduce((sum, r) => sum + Number(r.salary), 0) / rows.length;
-      return res.json({ reply: `The average salary across ${rows.length} employees is $${avg.toFixed(2)}.` });
-    }
-
-    if (question.includes('list') || question.includes('all') || question.includes('who')) {
-      const summary = rows.map(r => `#${r.id} ${r.first_name} ${r.last_name} (${r.department}, $${r.salary})`).join(' | ');
-      return res.json({ reply: `Database Records: ${summary}` });
-    }
-
-    // Search by specific ID, Name, Email, or Department
-    const matches = rows.filter(r =>
-      question.includes(String(r.id)) ||
-      question.includes(r.first_name.toLowerCase()) ||
-      question.includes(r.last_name.toLowerCase()) ||
-      question.includes(r.email.toLowerCase()) ||
-      (r.department && question.includes(r.department.toLowerCase()))
+    // 1. Fetch live rows from TiDB
+    const [rows] = await pool.query(
+      'SELECT id, first_name, last_name, email, department, salary, hire_date FROM employees ORDER BY id ASC'
     );
 
-    if (matches.length > 0) {
-      const details = matches
-        .map(m => `ID #${m.id}: ${m.first_name} ${m.last_name} | Dept: ${m.department} | Salary: $${m.salary} | Email: ${m.email}`)
-        .join('\n');
-      return res.json({ reply: details });
+    const apiKey = process.env.GENAI_API_KEY;
+    const baseUrl = (process.env.GENAI_BASE_URL || '').replace(/\/+$/, '');
+    const model = process.env.GENAI_MODEL || 'amazon.nova-lite-v1:0';
+
+    if (!apiKey || !baseUrl) {
+      return res.json({ reply: 'Missing GENAI_API_KEY or GENAI_BASE_URL in Render Environment Variables.' });
     }
 
-    return res.json({
-      reply: 'I am restricted to answering questions from the employees database only. Try asking about employee counts, salaries (highest/lowest/average), a specific ID, name, or department.'
+    // 2. Strict grounding prompt so the model only uses TiDB data
+    const systemPrompt = `You are a strict database assistant for an employees table.
+Answer the user's question using ONLY the JSON records provided below.
+Do NOT use outside knowledge or guess missing facts. If the answer cannot be found in the database records, reply: "That information is not available in the employees database."
+Keep answers concise, clear, and accurate.
+
+LIVE TIDB RECORDS:
+${JSON.stringify(rows)}`;
+
+    const response = await fetch(`${baseUrl}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${apiKey}`
+      },
+      body: JSON.stringify({
+        model: model,
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: question }
+        ],
+        temperature: 0
+      })
     });
+
+    const data = await response.json();
+
+    if (!response.ok) {
+      return res.status(500).json({ reply: `Model API Error: ${data.error?.message || response.statusText}` });
+    }
+
+    const reply = data?.choices?.[0]?.message?.content || 'No response generated from database.';
+    res.json({ reply });
   } catch (err) {
-    res.status(500).json({ reply: `Database error: ${err.message}` });
+    res.status(500).json({ reply: `Server Error: ${err.message}` });
   }
 });
 
