@@ -1,0 +1,539 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TiDB Vault — Employee Database Console</title>
+  <link href="https://googleapis.com" rel="stylesheet">
+  <style>
+    :root {
+      --bg-dark: #111111;
+      --bg-card: #181818;
+      --bg-input: #202020;
+      --gold: #F4D06F;
+      --gold-hover: #e5be53;
+      --text-main: #F5F5F5;
+      --text-muted: #A0A0A0;
+      --border-subtle: #2C2C2C;
+      --success: #4ADE80;
+      --error: #F87171;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background-color: var(--bg-dark);
+      color: var(--text-main);
+      font-family: 'Inter', sans-serif;
+      line-height: 1.6;
+    }
+
+    /* Top Navigation Bar */
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 20px 6%;
+      border-bottom: 1px solid var(--border-subtle);
+      background: #0D0D0D;
+    }
+    .brand {
+      font-family: 'Playfair Display', serif;
+      font-size: 1.5rem;
+      color: var(--gold);
+      letter-spacing: 1px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .db-badge {
+      font-size: 0.75rem;
+      padding: 4px 12px;
+      border: 1px solid var(--gold);
+      color: var(--gold);
+      letter-spacing: 0.5px;
+    }
+
+    /* Hero / Execution Status Banner */
+    .hero-section {
+      padding: 40px 6% 24px;
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-end;
+      flex-wrap: wrap;
+      gap: 20px;
+    }
+    .hero-title h1 {
+      font-family: 'Playfair Display', serif;
+      font-size: 2.5rem;
+      font-weight: 600;
+      line-height: 1.2;
+    }
+    .hero-title p {
+      color: var(--text-muted);
+      font-size: 0.9rem;
+      margin-top: 8px;
+      max-width: 540px;
+    }
+
+    /* Status Console Box */
+    .status-panel {
+      background: var(--bg-card);
+      border: 1px solid var(--border-subtle);
+      padding: 16px 22px;
+      min-width: 340px;
+      max-width: 480px;
+    }
+    .status-label {
+      font-size: 0.72rem;
+      text-transform: uppercase;
+      letter-spacing: 1.5px;
+      color: var(--gold);
+      margin-bottom: 6px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .status-label::after {
+      content: "";
+      flex: 1;
+      height: 1px;
+      background: var(--gold);
+      opacity: 0.4;
+    }
+    #statusText {
+      font-size: 0.88rem;
+      color: var(--text-main);
+    }
+
+    /* Section Dividers matching reference */
+    .section-header {
+      text-align: center;
+      margin: 36px 0 24px;
+      font-family: 'Playfair Display', serif;
+      font-size: 1.75rem;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 16px;
+    }
+    .section-header::before, .section-header::after {
+      content: "";
+      width: 45px;
+      height: 1px;
+      background: var(--gold);
+    }
+
+    /* Distributed Operations Grid */
+    .container { padding: 0 6% 80px; }
+    .ops-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      gap: 24px;
+    }
+    .op-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border-subtle);
+      padding: 26px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }
+    .op-card h3 {
+      font-family: 'Playfair Display', serif;
+      font-size: 1.3rem;
+      margin-bottom: 6px;
+      color: var(--gold);
+    }
+    .op-card p {
+      font-size: 0.82rem;
+      color: var(--text-muted);
+      margin-bottom: 18px;
+    }
+    .form-group { margin-bottom: 12px; }
+    .form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    input {
+      width: 100%;
+      padding: 10px 12px;
+      background: var(--bg-input);
+      border: 1px solid var(--border-subtle);
+      color: var(--text-main);
+      font-size: 0.85rem;
+      outline: none;
+    }
+    input:focus { border-color: var(--gold); }
+
+    .btn-gold {
+      width: 100%;
+      padding: 11px 18px;
+      background: var(--gold);
+      color: #111111;
+      font-weight: 600;
+      font-size: 0.85rem;
+      border: none;
+      cursor: pointer;
+      margin-top: 8px;
+      transition: background 0.2s;
+    }
+    .btn-gold:hover { background: var(--gold-hover); }
+
+    .btn-outline {
+      padding: 8px 16px;
+      background: transparent;
+      border: 1px solid var(--gold);
+      color: var(--gold);
+      font-size: 0.8rem;
+      cursor: pointer;
+    }
+    .btn-outline:hover { background: rgba(244, 208, 111, 0.1); }
+
+    /* Database State Table */
+    .table-wrapper {
+      background: var(--bg-card);
+      border: 1px solid var(--border-subtle);
+      overflow-x: auto;
+      margin-top: 12px;
+    }
+    .table-toolbar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 16px 20px;
+      border-bottom: 1px solid var(--border-subtle);
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      text-align: left;
+      font-size: 0.88rem;
+    }
+    th {
+      padding: 14px 20px;
+      color: var(--gold);
+      font-weight: 500;
+      border-bottom: 1px solid var(--border-subtle);
+      text-transform: uppercase;
+      font-size: 0.75rem;
+      letter-spacing: 1px;
+    }
+    td {
+      padding: 14px 20px;
+      border-bottom: 1px solid #222222;
+      color: var(--text-main);
+    }
+    tr:hover td { background: #1E1E1E; }
+
+    /* Floating Bottom-Right Chatbot */
+    .chat-launcher {
+      position: fixed;
+      bottom: 24px;
+      right: 24px;
+      background: var(--gold);
+      color: #111111;
+      border: none;
+      padding: 14px 22px;
+      font-weight: 600;
+      font-size: 0.88rem;
+      cursor: pointer;
+      box-shadow: 0 8px 24px rgba(0,0,0,0.6);
+      z-index: 1000;
+    }
+    .chat-window {
+      position: fixed;
+      bottom: 82px;
+      right: 24px;
+      width: 350px;
+      height: 440px;
+      background: var(--bg-card);
+      border: 1px solid var(--gold);
+      display: none;
+      flex-direction: column;
+      z-index: 1000;
+      box-shadow: 0 12px 32px rgba(0,0,0,0.8);
+    }
+    .chat-header {
+      padding: 14px 16px;
+      background: #0D0D0D;
+      border-bottom: 1px solid var(--border-subtle);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .chat-header span {
+      font-family: 'Playfair Display', serif;
+      color: var(--gold);
+      font-size: 1rem;
+    }
+    .chat-messages {
+      flex: 1;
+      padding: 14px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      font-size: 0.83rem;
+    }
+    .msg {
+      padding: 10px 12px;
+      max-width: 85%;
+      white-space: pre-line;
+    }
+    .msg-bot {
+      background: #222222;
+      border-left: 2px solid var(--gold);
+      align-self: flex-start;
+    }
+    .msg-user {
+      background: var(--gold);
+      color: #111111;
+      align-self: flex-end;
+      font-weight: 500;
+    }
+    .chat-input-area {
+      display: flex;
+      border-top: 1px solid var(--border-subtle);
+    }
+    .chat-input-area input { border: none; flex: 1; }
+    .chat-input-area button {
+      background: var(--gold);
+      color: #111111;
+      border: none;
+      padding: 0 16px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+
+  <header>
+    <div class="brand">◆ TiDB Vault</div>
+    <div class="db-badge" id="connectionBadge">Checking TiDB State...</div>
+  </header>
+
+  <div class="hero-section">
+    <div class="hero-title">
+      <h1>Manage Your<br>Database Records</h1>
+      <p>Direct manual-ID operations synced in real time with your TiDB Cloud cluster and Render deployment.</p>
+    </div>
+    <div class="status-panel">
+      <div class="status-label">Execution Status</div>
+      <div id="statusText">Ready. Initializing connection to TiDB...</div>
+    </div>
+  </div>
+
+  <div class="container">
+    <!-- Live Database State -->
+    <div class="section-header">Live Database State</div>
+    <div class="table-wrapper">
+      <div class="table-toolbar">
+        <span style="font-size: 0.85rem; color: var(--text-muted);" id="recordCount">0 records loaded</span>
+        <button class="btn-outline" onclick="loadEmployees()">Refresh State ↻</button>
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th>Manual ID</th>
+            <th>First Name</th>
+            <th>Last Name</th>
+            <th>Email</th>
+            <th>Department</th>
+            <th>Salary</th>
+          </tr>
+        </thead>
+        <tbody id="employeeTableBody">
+          <tr><td colspan="6" style="text-align:center; color:var(--text-muted);">Loading records...</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- Distributed CRUD Operations -->
+    <div class="section-header">Database Operations</div>
+    <div class="ops-grid">
+
+      <!-- Create Card -->
+      <div class="op-card">
+        <div>
+          <h3>Insert Record</h3>
+          <p>Assign your own unique numeric ID and insert a new employee row.</p>
+          <div class="form-group"><input type="number" id="addId" placeholder="Manual ID (e.g. 103)" /></div>
+          <div class="form-row form-group">
+            <input type="text" id="addFirst" placeholder="First Name" />
+            <input type="text" id="addLast" placeholder="Last Name" />
+          </div>
+          <div class="form-group"><input type="email" id="addEmail" placeholder="Email Address" /></div>
+          <div class="form-row form-group">
+            <input type="text" id="addDept" placeholder="Department" />
+            <input type="number" id="addSalary" placeholder="Salary" />
+          </div>
+        </div>
+        <button class="btn-gold" onclick="createEmployee()">Insert Employee →</button>
+      </div>
+
+      <!-- Update Card -->
+      <div class="op-card">
+        <div>
+          <h3>Update Record</h3>
+          <p>Target an existing manual ID to update employee details.</p>
+          <div class="form-group"><input type="number" id="updId" placeholder="Target Manual ID" /></div>
+          <div class="form-row form-group">
+            <input type="text" id="updFirst" placeholder="New First Name" />
+            <input type="text" id="updLast" placeholder="New Last Name" />
+          </div>
+          <div class="form-group"><input type="email" id="updEmail" placeholder="New Email Address" /></div>
+          <div class="form-row form-group">
+            <input type="text" id="updDept" placeholder="New Department" />
+            <input type="number" id="updSalary" placeholder="New Salary" />
+          </div>
+        </div>
+        <button class="btn-gold" onclick="updateEmployee()">Update Employee →</button>
+      </div>
+
+      <!-- Delete Card -->
+      <div class="op-card">
+        <div>
+          <h3>Delete Record</h3>
+          <p>Permanently remove a record from TiDB by its manual ID.</p>
+          <div class="form-group"><input type="number" id="delId" placeholder="Manual ID to Delete" /></div>
+        </div>
+        <button class="btn-gold" onclick="deleteEmployee()">Delete Employee →</button>
+      </div>
+
+    </div>
+  </div>
+
+  <!-- Bottom-Right Floating Chatbot -->
+  <button class="chat-launcher" onclick="toggleChat()">◆ Ask DB Assistant</button>
+  <div class="chat-window" id="chatWindow">
+    <div class="chat-header">
+      <span>◆ TiDB Data Assistant</span>
+      <button onclick="toggleChat()" style="background:none; border:none; color:var(--text-muted); cursor:pointer;">✕</button>
+    </div>
+    <div class="chat-messages" id="chatMessages">
+      <div class="msg msg-bot">Hello. I am restricted strictly to your TiDB employees table. Ask me for counts, salaries, departments, or specific IDs.</div>
+    </div>
+    <div class="chat-input-area">
+      <input type="text" id="chatInput" placeholder="Ask about database..." onkeypress="if(event.key==='Enter') sendChat()" />
+      <button onclick="sendChat()">Send</button>
+    </div>
+  </div>
+
+  <script>
+    function setStatus(message, isSuccess = true) {
+      const el = document.getElementById('statusText');
+      const time = new Date().toLocaleTimeString();
+      el.innerHTML = `<span style="color:${isSuccess ? 'var(--success)' : 'var(--error)'}; font-weight:600;">[${isSuccess ? 'SUCCESS' : 'ERROR'} ${time}]</span> ${message}`;
+    }
+
+    async function loadEmployees() {
+      try {
+        const res = await fetch('/api/employees');
+        const json = await res.json();
+        const tbody = document.getElementById('employeeTableBody');
+        const badge = document.getElementById('connectionBadge');
+
+        if (!json.success) {
+          badge.textContent = 'TiDB Disconnected';
+          setStatus(json.error, false);
+          return;
+        }
+
+        badge.textContent = '● TiDB Connected';
+        document.getElementById('recordCount').textContent = `${json.data.length} record(s) in TiDB`;
+
+        if (json.data.length === 0) {
+          tbody.innerHTML = '<tr><td colspan="6" style="text-align:center; color:var(--text-muted);">No employees in database.</td></tr>';
+        } else {
+          tbody.innerHTML = json.data.map(emp => `
+            <tr>
+              <td style="color:var(--gold); font-weight:600;">#${emp.id}</td>
+              <td>${emp.first_name}</td>
+              <td>${emp.last_name}</td>
+              <td>${emp.email}</td>
+              <td>${emp.department || '-'}</td>
+              <td>$${Number(emp.salary).toLocaleString()}</td>
+            </tr>
+          `).join('');
+        }
+        setStatus(`Fetched ${json.data.length} records from TiDB.`);
+      } catch (err) {
+        setStatus(err.message, false);
+      }
+    }
+
+    async function createEmployee() {
+      const payload = {
+        id: document.getElementById('addId').value,
+        first_name: document.getElementById('addFirst').value,
+        last_name: document.getElementById('addLast').value,
+        email: document.getElementById('addEmail').value,
+        department: document.getElementById('addDept').value,
+        salary: document.getElementById('addSalary').value
+      };
+      const res = await fetch('/api/employees', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const json = await res.json();
+      setStatus(json.success ? json.message : json.error, json.success);
+      if (json.success) loadEmployees();
+    }
+
+    async function updateEmployee() {
+      const id = document.getElementById('updId').value;
+      if (!id) return setStatus('Please enter a Target Manual ID to update.', false);
+      const payload = {
+        first_name: document.getElementById('updFirst').value,
+        last_name: document.getElementById('updLast').value,
+        email: document.getElementById('updEmail').value,
+        department: document.getElementById('updDept').value,
+        salary: document.getElementById('updSalary').value
+      };
+      const res = await fetch(`/api/employees/${id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const json = await res.json();
+      setStatus(json.success ? json.message : json.error, json.success);
+      if (json.success) loadEmployees();
+    }
+
+    async function deleteEmployee() {
+      const id = document.getElementById('delId').value;
+      if (!id) return setStatus('Please enter a Manual ID to delete.', false);
+      const res = await fetch(`/api/employees/${id}`, { method: 'DELETE' });
+      const json = await res.json();
+      setStatus(json.success ? json.message : json.error, json.success);
+      if (json.success) loadEmployees();
+    }
+
+    function toggleChat() {
+      const win = document.getElementById('chatWindow');
+      win.style.display = win.style.display === 'flex' ? 'none' : 'flex';
+    }
+
+    async function sendChat() {
+      const input = document.getElementById('chatInput');
+      const text = input.value.trim();
+      if (!text) return;
+
+      const box = document.getElementById('chatMessages');
+      box.innerHTML += `<div class="msg msg-user">${text}</div>`;
+      input.value = '';
+      box.scrollTop = box.scrollHeight;
+
+      const res = await fetch('/api/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ question: text })
+      });
+      const json = await res.json();
+      box.innerHTML += `<div class="msg msg-bot">${json.reply}</div>`;
+      box.scrollTop = box.scrollHeight;
+    }
+
+    loadEmployees();
+  </script>
+</body>
+</html>
