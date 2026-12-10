@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>TiDB Vault — Employee Database Console</title>
+  <title>TiDB Vault — RAG & Agent Console</title>
   <link href="https://googleapis.com" rel="stylesheet">
   <style>
     :root {
@@ -27,7 +27,6 @@
       line-height: 1.6;
     }
 
-    /* Top Navigation Bar */
     header {
       display: flex;
       justify-content: space-between;
@@ -41,21 +40,16 @@
       font-size: 1.5rem;
       color: var(--gold);
       letter-spacing: 1px;
-      display: flex;
-      align-items: center;
-      gap: 10px;
     }
     .db-badge {
       font-size: 0.75rem;
       padding: 4px 12px;
       border: 1px solid var(--gold);
       color: var(--gold);
-      letter-spacing: 0.5px;
     }
 
-    /* Hero / Execution Status Banner */
     .hero-section {
-      padding: 40px 6% 24px;
+      padding: 36px 6% 20px;
       display: flex;
       justify-content: space-between;
       align-items: flex-end;
@@ -64,18 +58,17 @@
     }
     .hero-title h1 {
       font-family: 'Playfair Display', serif;
-      font-size: 2.5rem;
+      font-size: 2.3rem;
       font-weight: 600;
       line-height: 1.2;
     }
     .hero-title p {
       color: var(--text-muted);
-      font-size: 0.9rem;
+      font-size: 0.88rem;
       margin-top: 8px;
-      max-width: 540px;
+      max-width: 560px;
     }
 
-    /* Status Console Box */
     .status-panel {
       background: var(--bg-card);
       border: 1px solid var(--border-subtle);
@@ -100,17 +93,13 @@
       background: var(--gold);
       opacity: 0.4;
     }
-    #statusText {
-      font-size: 0.88rem;
-      color: var(--text-main);
-    }
+    #statusText { font-size: 0.86rem; }
 
-    /* Section Dividers matching reference */
     .section-header {
       text-align: center;
-      margin: 36px 0 24px;
+      margin: 34px 0 20px;
       font-family: 'Playfair Display', serif;
-      font-size: 1.75rem;
+      font-size: 1.7rem;
       display: flex;
       align-items: center;
       justify-content: center;
@@ -123,8 +112,7 @@
       background: var(--gold);
     }
 
-    /* Distributed Operations Grid */
-    .container { padding: 0 6% 80px; }
+    .container { padding: 0 6% 90px; }
     .ops-grid {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
@@ -133,96 +121,106 @@
     .op-card {
       background: var(--bg-card);
       border: 1px solid var(--border-subtle);
-      padding: 26px;
+      padding: 24px;
       display: flex;
       flex-direction: column;
       justify-content: space-between;
     }
     .op-card h3 {
       font-family: 'Playfair Display', serif;
-      font-size: 1.3rem;
+      font-size: 1.25rem;
       margin-bottom: 6px;
       color: var(--gold);
     }
     .op-card p {
-      font-size: 0.82rem;
+      font-size: 0.8rem;
       color: var(--text-muted);
-      margin-bottom: 18px;
+      margin-bottom: 16px;
     }
-    .form-group { margin-bottom: 12px; }
+    .form-group { margin-bottom: 10px; }
     .form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
     input {
       width: 100%;
-      padding: 10px 12px;
+      padding: 9px 12px;
       background: var(--bg-input);
       border: 1px solid var(--border-subtle);
       color: var(--text-main);
-      font-size: 0.85rem;
+      font-size: 0.84rem;
       outline: none;
     }
     input:focus { border-color: var(--gold); }
 
     .btn-gold {
       width: 100%;
-      padding: 11px 18px;
+      padding: 11px 16px;
       background: var(--gold);
       color: #111111;
       font-weight: 600;
-      font-size: 0.85rem;
+      font-size: 0.84rem;
       border: none;
       cursor: pointer;
       margin-top: 8px;
-      transition: background 0.2s;
     }
     .btn-gold:hover { background: var(--gold-hover); }
 
+    .btn-danger {
+      width: 100%;
+      padding: 11px 16px;
+      background: var(--error);
+      color: #111111;
+      font-weight: 600;
+      font-size: 0.84rem;
+      border: none;
+      cursor: pointer;
+      margin-top: 8px;
+    }
+
     .btn-outline {
-      padding: 8px 16px;
+      padding: 7px 14px;
       background: transparent;
       border: 1px solid var(--gold);
       color: var(--gold);
-      font-size: 0.8rem;
+      font-size: 0.78rem;
       cursor: pointer;
     }
     .btn-outline:hover { background: rgba(244, 208, 111, 0.1); }
 
-    /* Database State Table */
     .table-wrapper {
       background: var(--bg-card);
       border: 1px solid var(--border-subtle);
       overflow-x: auto;
-      margin-top: 12px;
     }
     .table-toolbar {
       display: flex;
       justify-content: space-between;
       align-items: center;
-      padding: 16px 20px;
+      padding: 14px 20px;
       border-bottom: 1px solid var(--border-subtle);
+      flex-wrap: wrap;
+      gap: 10px;
     }
     table {
       width: 100%;
       border-collapse: collapse;
       text-align: left;
-      font-size: 0.88rem;
+      font-size: 0.85rem;
     }
     th {
-      padding: 14px 20px;
+      padding: 12px 16px;
       color: var(--gold);
       font-weight: 500;
       border-bottom: 1px solid var(--border-subtle);
       text-transform: uppercase;
-      font-size: 0.75rem;
+      font-size: 0.72rem;
       letter-spacing: 1px;
     }
     td {
-      padding: 14px 20px;
+      padding: 12px 16px;
       border-bottom: 1px solid #222222;
-      color: var(--text-main);
     }
     tr:hover td { background: #1E1E1E; }
 
-    /* Floating Bottom-Right Chatbot */
+    /* Floating Chatbot */
     .chat-launcher {
       position: fixed;
       bottom: 24px;
@@ -241,14 +239,14 @@
       position: fixed;
       bottom: 82px;
       right: 24px;
-      width: 350px;
-      height: 440px;
+      width: 380px;
+      height: 480px;
       background: var(--bg-card);
       border: 1px solid var(--gold);
       display: none;
       flex-direction: column;
       z-index: 1000;
-      box-shadow: 0 12px 32px rgba(0,0,0,0.8);
+      box-shadow: 0 12px 32px rgba(0,0,0,0.85);
     }
     .chat-header {
       padding: 14px 16px;
@@ -274,7 +272,7 @@
     }
     .msg {
       padding: 10px 12px;
-      max-width: 85%;
+      max-width: 88%;
       white-space: pre-line;
     }
     .msg-bot {
@@ -287,6 +285,28 @@
       color: #111111;
       align-self: flex-end;
       font-weight: 500;
+    }
+    .confirm-box {
+      margin-top: 8px;
+      display: flex;
+      gap: 8px;
+    }
+    .confirm-yes {
+      background: var(--error);
+      color: #111;
+      border: none;
+      padding: 6px 12px;
+      font-weight: 600;
+      cursor: pointer;
+      font-size: 0.78rem;
+    }
+    .confirm-no {
+      background: #333;
+      color: #fff;
+      border: none;
+      padding: 6px 12px;
+      cursor: pointer;
+      font-size: 0.78rem;
     }
     .chat-input-area {
       display: flex;
@@ -312,49 +332,49 @@
 
   <div class="hero-section">
     <div class="hero-title">
-      <h1>Manage Your<br>Database Records</h1>
-      <p>Direct manual-ID operations synced in real time with your TiDB Cloud cluster and Render deployment.</p>
+      <h1>RAG & Agent<br>Database Console</h1>
+      <p>TiDB Vector (1024-dim Titan v2) retrieval and Nova Lite tool-calling agent with human-in-the-loop delete confirmation.</p>
     </div>
     <div class="status-panel">
       <div class="status-label">Execution Status</div>
-      <div id="statusText">Ready. Initializing connection to TiDB...</div>
+      <div id="statusText">Initializing TiDB Vector state...</div>
     </div>
   </div>
 
   <div class="container">
-    <!-- Live Database State -->
-    <div class="section-header">Live Database State</div>
+    <div class="section-header">Live Database & Vector State</div>
     <div class="table-wrapper">
       <div class="table-toolbar">
-        <span style="font-size: 0.85rem; color: var(--text-muted);" id="recordCount">0 records loaded</span>
-        <button class="btn-outline" onclick="loadEmployees()">Refresh State ↻</button>
+        <span style="font-size: 0.84rem; color: var(--text-muted);" id="recordCount">0 records loaded</span>
+        <div style="display:flex; gap:10px;">
+          <button class="btn-outline" onclick="syncVectors()">Sync RAG Vectors ⚡</button>
+          <button class="btn-outline" onclick="loadEmployees()">Refresh State ↻</button>
+        </div>
       </div>
       <table>
         <thead>
           <tr>
-            <th>Manual ID</th>
-            <th>First Name</th>
-            <th>Last Name</th>
+            <th>ID</th>
+            <th>Name</th>
             <th>Email</th>
             <th>Department</th>
             <th>Salary</th>
+            <th>Skills / Notes</th>
+            <th>RAG Vector</th>
           </tr>
         </thead>
         <tbody id="employeeTableBody">
-          <tr><td colspan="6" style="text-align:center; color:var(--text-muted);">Loading records...</td></tr>
+          <tr><td colspan="7" style="text-align:center; color:var(--text-muted);">Loading records...</td></tr>
         </tbody>
       </table>
     </div>
 
-    <!-- Distributed CRUD Operations -->
-    <div class="section-header">Database Operations</div>
+    <div class="section-header">Manual Database Operations</div>
     <div class="ops-grid">
-
-      <!-- Create Card -->
       <div class="op-card">
         <div>
-          <h3>Insert Record</h3>
-          <p>Assign your own unique numeric ID and insert a new employee row.</p>
+          <h3>Insert & Embed</h3>
+          <p>Assign a manual numeric ID; Titan v2 embeds notes automatically.</p>
           <div class="form-group"><input type="number" id="addId" placeholder="Manual ID (e.g. 103)" /></div>
           <div class="form-row form-group">
             <input type="text" id="addFirst" placeholder="First Name" />
@@ -365,54 +385,53 @@
             <input type="text" id="addDept" placeholder="Department" />
             <input type="number" id="addSalary" placeholder="Salary" />
           </div>
+          <div class="form-group"><input type="text" id="addNotes" placeholder="Skills / Notes (for RAG search)" /></div>
         </div>
-        <button class="btn-gold" onclick="createEmployee()">Insert Employee →</button>
+        <button class="btn-gold" onclick="createEmployee()">Insert & Embed →</button>
       </div>
 
-      <!-- Update Card -->
       <div class="op-card">
         <div>
-          <h3>Update Record</h3>
-          <p>Target an existing manual ID to update employee details.</p>
+          <h3>Update & Re-Embed</h3>
+          <p>Modify any fields by manual ID and refresh its RAG vector.</p>
           <div class="form-group"><input type="number" id="updId" placeholder="Target Manual ID" /></div>
           <div class="form-row form-group">
-            <input type="text" id="updFirst" placeholder="New First Name" />
-            <input type="text" id="updLast" placeholder="New Last Name" />
+            <input type="text" id="updFirst" placeholder="First Name (optional)" />
+            <input type="text" id="updLast" placeholder="Last Name (optional)" />
           </div>
-          <div class="form-group"><input type="email" id="updEmail" placeholder="New Email Address" /></div>
+          <div class="form-group"><input type="email" id="updEmail" placeholder="Email (optional)" /></div>
           <div class="form-row form-group">
-            <input type="text" id="updDept" placeholder="New Department" />
-            <input type="number" id="updSalary" placeholder="New Salary" />
+            <input type="text" id="updDept" placeholder="Department (optional)" />
+            <input type="number" id="updSalary" placeholder="Salary (optional)" />
           </div>
+          <div class="form-group"><input type="text" id="updNotes" placeholder="Updated Skills / Notes" /></div>
         </div>
-        <button class="btn-gold" onclick="updateEmployee()">Update Employee →</button>
+        <button class="btn-gold" onclick="updateEmployee()">Update & Re-Embed →</button>
       </div>
 
-      <!-- Delete Card -->
       <div class="op-card">
         <div>
           <h3>Delete Record</h3>
-          <p>Permanently remove a record from TiDB by its manual ID.</p>
+          <p>Requires explicit confirmation before removing a record from TiDB.</p>
           <div class="form-group"><input type="number" id="delId" placeholder="Manual ID to Delete" /></div>
         </div>
-        <button class="btn-gold" onclick="deleteEmployee()">Delete Employee →</button>
+        <button class="btn-danger" onclick="deleteEmployeeForm()">Delete Employee →</button>
       </div>
-
     </div>
   </div>
 
-  <!-- Bottom-Right Floating Chatbot -->
-  <button class="chat-launcher" onclick="toggleChat()">◆ Ask DB Assistant</button>
+  <!-- Bottom-Right Floating RAG & Tool-Calling Agent -->
+  <button class="chat-launcher" onclick="toggleChat()">◆ Ask TiDB Agent</button>
   <div class="chat-window" id="chatWindow">
     <div class="chat-header">
-      <span>◆ TiDB Data Assistant</span>
+      <span>◆ TiDB RAG & Tool Agent</span>
       <button onclick="toggleChat()" style="background:none; border:none; color:var(--text-muted); cursor:pointer;">✕</button>
     </div>
     <div class="chat-messages" id="chatMessages">
-      <div class="msg msg-bot">Hello. I am restricted strictly to your TiDB employees table. Ask me for counts, salaries, departments, or specific IDs.</div>
+      <div class="msg msg-bot">I am connected to your TiDB Vector store and CRUD tools. Ask semantic questions (e.g., "Who knows Kubernetes?") or ask me to add, update, or delete an employee.</div>
     </div>
     <div class="chat-input-area">
-      <input type="text" id="chatInput" placeholder="Ask about database..." onkeypress="if(event.key==='Enter') sendChat()" />
+      <input type="text" id="chatInput" placeholder="Ask or command agent..." onkeypress="if(event.key==='Enter') sendChat()" />
       <button onclick="sendChat()">Send</button>
     </div>
   </div>
@@ -437,27 +456,35 @@
           return;
         }
 
-        badge.textContent = '● TiDB Connected';
+        badge.textContent = '● TiDB Vector Ready';
         document.getElementById('recordCount').textContent = `${json.data.length} record(s) in TiDB`;
 
         if (json.data.length === 0) {
-          tbody.innerHTML = '<tr><td colspan="6" style="text-align:center; color:var(--text-muted);">No employees in database.</td></tr>';
+          tbody.innerHTML = '<tr><td colspan="7" style="text-align:center; color:var(--text-muted);">No employees in database.</td></tr>';
         } else {
           tbody.innerHTML = json.data.map(emp => `
             <tr>
               <td style="color:var(--gold); font-weight:600;">#${emp.id}</td>
-              <td>${emp.first_name}</td>
-              <td>${emp.last_name}</td>
+              <td>${emp.first_name} ${emp.last_name}</td>
               <td>${emp.email}</td>
               <td>${emp.department || '-'}</td>
               <td>$${Number(emp.salary).toLocaleString()}</td>
+              <td style="color:var(--text-muted); max-width:240px;">${emp.notes || '-'}</td>
+              <td>${emp.has_vector ? '<span style="color:var(--success);">✓ 1024-d</span>' : '<span style="color:var(--error);">Missing</span>'}</td>
             </tr>
           `).join('');
         }
-        setStatus(`Fetched ${json.data.length} records from TiDB.`);
       } catch (err) {
         setStatus(err.message, false);
       }
+    }
+
+    async function syncVectors() {
+      setStatus('Generating Titan v2 embeddings for all rows...');
+      const res = await fetch('/api/employees/sync-vectors', { method: 'POST' });
+      const json = await res.json();
+      setStatus(json.success ? json.message : json.error, json.success);
+      if (json.success) loadEmployees();
     }
 
     async function createEmployee() {
@@ -467,8 +494,10 @@
         last_name: document.getElementById('addLast').value,
         email: document.getElementById('addEmail').value,
         department: document.getElementById('addDept').value,
-        salary: document.getElementById('addSalary').value
+        salary: document.getElementById('addSalary').value,
+        notes: document.getElementById('addNotes').value
       };
+      setStatus('Embedding profile and inserting into TiDB...');
       const res = await fetch('/api/employees', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -481,14 +510,16 @@
 
     async function updateEmployee() {
       const id = document.getElementById('updId').value;
-      if (!id) return setStatus('Please enter a Target Manual ID to update.', false);
+      if (!id) return setStatus('Enter a Target Manual ID to update.', false);
       const payload = {
         first_name: document.getElementById('updFirst').value,
         last_name: document.getElementById('updLast').value,
         email: document.getElementById('updEmail').value,
         department: document.getElementById('updDept').value,
-        salary: document.getElementById('updSalary').value
+        salary: document.getElementById('updSalary').value,
+        notes: document.getElementById('updNotes').value
       };
+      setStatus(`Updating Employee #${id} and refreshing vector...`);
       const res = await fetch(`/api/employees/${id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
@@ -499,12 +530,22 @@
       if (json.success) loadEmployees();
     }
 
-    async function deleteEmployee() {
+    async function deleteEmployeeForm() {
       const id = document.getElementById('delId').value;
-      if (!id) return setStatus('Please enter a Manual ID to delete.', false);
+      if (!id) return setStatus('Enter a Manual ID to delete.', false);
+      if (!confirm(`Are you sure you want to permanently delete Employee #${id}?`)) return;
+      await executeDelete(id);
+    }
+
+    async function executeDelete(id, btnContainer = null) {
       const res = await fetch(`/api/employees/${id}`, { method: 'DELETE' });
       const json = await res.json();
       setStatus(json.success ? json.message : json.error, json.success);
+      if (btnContainer) {
+        btnContainer.innerHTML = json.success
+          ? `<span style="color:var(--success); font-weight:600;">✓ ${json.message}</span>`
+          : `<span style="color:var(--error);">${json.error}</span>`;
+      }
       if (json.success) loadEmployees();
     }
 
@@ -529,8 +570,39 @@
         body: JSON.stringify({ question: text })
       });
       const json = await res.json();
-      box.innerHTML += `<div class="msg msg-bot">${json.reply}</div>`;
+
+      const msgDiv = document.createElement('div');
+      msgDiv.className = 'msg msg-bot';
+      msgDiv.textContent = json.reply;
+
+      // Render Delete Confirmation Buttons if triggered by Agent
+      if (json.pendingDelete) {
+        const btnWrap = document.createElement('div');
+        btnWrap.className = 'confirm-box';
+
+        const yesBtn = document.createElement('button');
+        yesBtn.className = 'confirm-yes';
+        yesBtn.textContent = `Confirm Delete #${json.pendingDelete.id}`;
+        yesBtn.onclick = () => executeDelete(json.pendingDelete.id, btnWrap);
+
+        const noBtn = document.createElement('button');
+        noBtn.className = 'confirm-no';
+        noBtn.textContent = 'Cancel';
+        noBtn.onclick = () => { btnWrap.innerHTML = '<span style="color:var(--text-muted);">Deletion cancelled.</span>'; };
+
+        btnWrap.appendChild(yesBtn);
+        btnWrap.appendChild(noBtn);
+        msgDiv.appendChild(btnWrap);
+      }
+
+      box.appendChild(msgDiv);
       box.scrollTop = box.scrollHeight;
+
+      // Auto-refresh UI table if Agent created or updated a row
+      if (json.actionPerformed) {
+        setStatus('Agent executed database tool successfully.');
+        loadEmployees();
+      }
     }
 
     loadEmployees();
