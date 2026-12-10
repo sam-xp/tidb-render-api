@@ -17,52 +17,115 @@ const pool = mysql.createPool({
   connectionLimit: 10
 });
 
-// 1. READ ALL
+const API_KEY = process.env.GENAI_API_KEY;
+const BASE_URL = (process.env.GENAI_BASE_URL || '').replace(/\/+$/, '');
+const CHAT_MODEL = process.env.GENAI_MODEL || 'amazon.nova-lite-v1:0';
+const EMBED_MODEL = process.env.EMBEDDING_MODEL || 'amazon.titan-embed-text-v2:0';
+
+// Helper: Generate 1024-dim vector via Titan v2
+async function getEmbedding(text) {
+  const res = await fetch(`${BASE_URL}/embeddings`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Authorization': `Bearer ${API_KEY}`
+    },
+    body: JSON.stringify({ model: EMBED_MODEL, input: text })
+  });
+  const data = await res.json();
+  if (!res.ok || !data?.data?.[0]?.embedding) {
+    throw new Error(`Embedding failed: ${JSON.stringify(data)}`);
+  }
+  return JSON.stringify(data.data[0].embedding);
+}
+
+function buildEmployeeText(emp) {
+  return `Employee ID #${emp.id}: ${emp.first_name} ${emp.last_name}, Email: ${emp.email}, Department: ${emp.department || 'General'}, Salary: $${emp.salary}. Notes & Skills: ${emp.notes || 'None'}`;
+}
+
+// 1. READ ALL (Excludes raw 1024-float vector array for fast UI loading)
 app.get('/api/employees', async (req, res) => {
   try {
-    const [rows] = await pool.query('SELECT * FROM employees ORDER BY id ASC');
+    const [rows] = await pool.query(
+      'SELECT id, first_name, last_name, email, department, salary, notes, (embedding IS NOT NULL) AS has_vector FROM employees ORDER BY id ASC'
+    );
     res.json({ success: true, data: rows });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   }
 });
 
-// 2. CREATE WITH MANUAL ID
+// Backfill embeddings for manually inserted SQL rows
+app.post('/api/employees/sync-vectors', async (req, res) => {
+  try {
+    const [rows] = await pool.query('SELECT id, first_name, last_name, email, department, salary, notes FROM employees');
+    for (const row of rows) {
+      const vec = await getEmbedding(buildEmployeeText(row));
+      await pool.query('UPDATE employees SET embedding = ? WHERE id = ?', [vec, row.id]);
+    }
+    res.json({ success: true, message: `Generated RAG vector embeddings for ${rows.length} employee(s).` });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// 2. CREATE WITH MANUAL ID + AUTO-EMBEDDING
 app.post('/api/employees', async (req, res) => {
-  const { id, first_name, last_name, email, department, salary } = req.body;
+  const { id, first_name, last_name, email, department, salary, notes } = req.body;
   if (!id || !first_name || !last_name || !email) {
     return res.status(400).json({ success: false, error: 'ID, First Name, Last Name, and Email are required.' });
   }
   try {
+    const emp = {
+      id: Number(id),
+      first_name,
+      last_name,
+      email,
+      department: department || 'General',
+      salary: Number(salary) || 0,
+      notes: notes || ''
+    };
+    const vec = await getEmbedding(buildEmployeeText(emp));
     await pool.query(
-      'INSERT INTO employees (id, first_name, last_name, email, department, salary) VALUES (?, ?, ?, ?, ?, ?)',
-      [Number(id), first_name, last_name, email, department || 'General', Number(salary) || 0]
+      'INSERT INTO employees (id, first_name, last_name, email, department, salary, notes, embedding) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      [emp.id, emp.first_name, emp.last_name, emp.email, emp.department, emp.salary, emp.notes, vec]
     );
-    res.status(201).json({ success: true, message: `Employee #${id} created successfully.` });
+    res.status(201).json({ success: true, message: `Employee #${emp.id} created & embedded.` });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   }
 });
 
-// 3. UPDATE BY MANUAL ID
+// 3. UPDATE BY MANUAL ID + RE-EMBEDDING
 app.put('/api/employees/:id', async (req, res) => {
   const id = Number(req.params.id);
-  const { first_name, last_name, email, department, salary } = req.body;
+  const { first_name, last_name, email, department, salary, notes } = req.body;
   try {
-    const [result] = await pool.query(
-      'UPDATE employees SET first_name = ?, last_name = ?, email = ?, department = ?, salary = ? WHERE id = ?',
-      [first_name, last_name, email, department, Number(salary), id]
-    );
-    if (result.affectedRows === 0) {
+    const [existing] = await pool.query('SELECT * FROM employees WHERE id = ?', [id]);
+    if (existing.length === 0) {
       return res.status(404).json({ success: false, error: `No employee found with ID #${id}.` });
     }
-    res.json({ success: true, message: `Employee #${id} updated successfully.` });
+    const merged = {
+      id,
+      first_name: first_name || existing[0].first_name,
+      last_name: last_name || existing[0].last_name,
+      email: email || existing[0].email,
+      department: department || existing[0].department,
+      salary: salary !== undefined && salary !== '' ? Number(salary) : Number(existing[0].salary),
+      notes: notes !== undefined && notes !== '' ? notes : existing[0].notes
+    };
+    const vec = await getEmbedding(buildEmployeeText(merged));
+    await pool.query(
+      'UPDATE employees SET first_name = ?, last_name = ?, email = ?, department = ?, salary = ?, notes = ?, embedding = ? WHERE id = ?',
+      [merged.first_name, merged.last_name, merged.email, merged.department, merged.salary, merged.notes, vec, id]
+    );
+    res.json({ success: true, message: `Employee #${id} updated & re-embedded.` });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   }
 });
 
-// 4. DELETE BY MANUAL ID
+// 4. DELETE BY MANUAL ID (Called by UI or Confirmation Button)
 app.delete('/api/employees/:id', async (req, res) => {
   const id = Number(req.params.id);
   try {
@@ -70,178 +133,212 @@ app.delete('/api/employees/:id', async (req, res) => {
     if (result.affectedRows === 0) {
       return res.status(404).json({ success: false, error: `No employee found with ID #${id}.` });
     }
-    res.json({ success: true, message: `Employee #${id} deleted successfully.` });
+    res.json({ success: true, message: `Employee #${id} permanently deleted.` });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   }
 });
 
-// 5. DB-RESTRICTED AI CHATBOT ENDPOINT (Numeric Casting + Natural Formatting)
+// 5. RAG + TOOL-CALLING AGENT ENDPOINT
+const AGENT_TOOLS = [
+  {
+    type: 'function',
+    function: {
+      name: 'create_employee',
+      description: 'Insert a new employee into TiDB with a manual numeric ID.',
+      parameters: {
+        type: 'object',
+        properties: {
+          id: { type: 'number', description: 'Unique manual numeric ID' },
+          first_name: { type: 'string' },
+          last_name: { type: 'string' },
+          email: { type: 'string' },
+          department: { type: 'string' },
+          salary: { type: 'number' },
+          notes: { type: 'string', description: 'Skills, role summary, or notes' }
+        },
+        required: ['id', 'first_name', 'last_name', 'email']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'update_employee',
+      description: 'Update an existing employee record by their manual numeric ID.',
+      parameters: {
+        type: 'object',
+        properties: {
+          id: { type: 'number', description: 'Target employee manual ID' },
+          first_name: { type: 'string' },
+          last_name: { type: 'string' },
+          email: { type: 'string' },
+          department: { type: 'string' },
+          salary: { type: 'number' },
+          notes: { type: 'string' }
+        },
+        required: ['id']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'request_delete_employee',
+      description: 'Request human confirmation before deleting an employee by manual ID.',
+      parameters: {
+        type: 'object',
+        properties: {
+          id: { type: 'number', description: 'Manual ID of employee to delete' }
+        },
+        required: ['id']
+      }
+    }
+  }
+];
+
 app.post('/api/chat', async (req, res) => {
   const question = (req.body.question || '').trim();
-  if (!question) {
-    return res.json({ reply: 'Please ask a question about the employees database.' });
-  }
+  if (!question) return res.json({ reply: 'Please enter a question or command.' });
 
   try {
-    // 1. Fetch live rows from TiDB and cast salary to a real number
-    const [rawRows] = await pool.query(
-      'SELECT id, first_name, last_name, email, department, salary, hire_date FROM employees ORDER BY id ASC'
+    // Step A: RAG Vector Retrieval from TiDB
+    const queryVec = await getEmbedding(question);
+    const [ragRows] = await pool.query(
+      `SELECT id, first_name, last_name, email, department, salary, notes,
+              VEC_COSINE_DISTANCE(embedding, ?) AS distance
+       FROM employees
+       WHERE embedding IS NOT NULL
+       ORDER BY distance ASC
+       LIMIT 5`,
+      [queryVec]
     );
-    const rows = rawRows.map(r => ({
-      ...r,
-      salary: Number(r.salary)
-    }));
 
-    const apiKey = process.env.GENAI_API_KEY;
-    const baseUrl = (process.env.GENAI_BASE_URL || '').replace(/\/+$/, '');
-    const model = process.env.GENAI_MODEL || 'amazon.nova-lite-v1:0';
+    // Also fetch lightweight table metadata for exact counts/math
+    const [allRows] = await pool.query(
+      'SELECT id, first_name, last_name, email, department, salary, notes FROM employees ORDER BY id ASC'
+    );
+    const structuredRows = allRows.map(r => ({ ...r, salary: Number(r.salary) }));
 
-    if (!apiKey || !baseUrl) {
-      return res.json({ reply: 'Missing GENAI_API_KEY or GENAI_BASE_URL in Render Environment Variables.' });
-    }
-
-    // 2. Improved grounding & formatting prompt
-    const systemPrompt = `You are a helpful database assistant for an employees table.
+    const systemPrompt = `You are a strict TiDB Database Agent for the employees table.
 Rules:
-1. Answer strictly using ONLY the JSON records provided below. Do not use outside knowledge.
-2. Always respond in clean, concise natural language sentences or bullet points. NEVER output raw JSON or code blocks.
-3. Perform accurate numeric comparisons on the "salary" field. If a filter matches 0 employees, explicitly state that no employees meet that condition (e.g., "No employees currently have a salary below $80,000.").
-4. Only say "That information is not available in the employees database" if the user asks about topics completely unrelated to the table (like weather, sports, or missing columns).
+1. Answer questions using ONLY the retrieved database records below. Never use outside knowledge or output raw JSON.
+2. When the user asks to add/create, update/change, or delete/remove an employee, ALWAYS call the appropriate tool.
+3. For deletions, call "request_delete_employee" so the user receives a confirmation prompt in the UI.
+4. If creating an employee and the user did not specify a manual ID, email, first name, or last name, ask them to provide the missing fields before calling the tool.
 
-LIVE TIDB RECORDS:
-${JSON.stringify(rows)}`;
+TOP SEMANTIC RAG MATCHES (Vector Similarity):
+${JSON.stringify(ragRows.map(r => ({ ...r, salary: Number(r.salary) })))}
 
-    const response = await fetch(`${baseUrl}/chat/completions`, {
+ALL TABLE RECORDS (For exact counts & numeric salary filters):
+${JSON.stringify(structuredRows)}`;
+
+    const messages = [
+      { role: 'system', content: systemPrompt },
+      { role: 'user', content: question }
+    ];
+
+    // Step B: Call Nova Lite with Tools
+    const aiRes = await fetch(`${BASE_URL}/chat/completions`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'Authorization': `Bearer ${apiKey}`
+        'Authorization': `Bearer ${API_KEY}`
       },
       body: JSON.stringify({
-        model: model,
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: question }
-        ],
+        model: CHAT_MODEL,
+        messages,
+        tools: AGENT_TOOLS,
+        tool_choice: 'auto',
         temperature: 0.1
       })
     });
 
-    const data = await response.json();
-
-    if (!response.ok) {
-      return res.status(500).json({ reply: `Model API Error: ${data.error?.message || response.statusText}` });
+    const aiData = await aiRes.json();
+    if (!aiRes.ok) {
+      return res.status(500).json({ reply: `Model Error: ${aiData.error?.message || aiRes.statusText}` });
     }
 
-    const reply = data?.choices?.[0]?.message?.content || 'No response generated from database.';
-    res.json({ reply });
-  } catch (err) {
-    res.status(500).json({ reply: `Server Error: ${err.message}` });
-  }
-});
+    const choice = aiData?.choices?.[0]?.message;
+    const toolCalls = choice?.tool_calls;
 
-// TEMPORARY PREFLIGHT DIAGNOSTIC ROUTE
-app.get('/api/preflight', async (req, res) => {
-  const report = {
-    tidbVector: { ok: false, detail: '' },
-    embeddings: { ok: false, detail: '' },
-    toolCalling: { ok: false, detail: '' }
-  };
+    // Step C: Handle Tool Execution if Agent triggered a CRUD tool
+    if (Array.isArray(toolCalls) && toolCalls.length > 0) {
+      const call = toolCalls[0];
+      const fnName = call.function.name;
+      const args = JSON.parse(call.function.arguments || '{}');
 
-  const apiKey = process.env.GENAI_API_KEY;
-  const baseUrl = (process.env.GENAI_BASE_URL || '').replace(/\/+$/, '');
-  const chatModel = process.env.GENAI_MODEL || 'amazon.nova-lite-v1:0';
-  const embedModel = process.env.EMBEDDING_MODEL || 'amazon.titan-embed-text-v2:0';
-
-  // 1. Test TiDB Vector Support
-  try {
-    const [ver] = await pool.query('SELECT VERSION() AS v');
-    const [vec] = await pool.query("SELECT VEC_COSINE_DISTANCE('[1,0,0]', '[0,1,0]') AS dist");
-    report.tidbVector = {
-      ok: true,
-      detail: `TiDB ${ver[0].v} supports VECTOR (cosine test = ${vec[0].dist})`
-    };
-  } catch (err) {
-    report.tidbVector = { ok: false, detail: err.message };
-  }
-
-  // 2. Test Corporate Gateway /embeddings with Titan v2
-  try {
-    const embRes = await fetch(`${baseUrl}/embeddings`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${apiKey}`
-      },
-      body: JSON.stringify({
-        model: embedModel,
-        input: 'Test employee engineering profile'
-      })
-    });
-    const embData = await embRes.json();
-    const vector = embData?.data?.[0]?.embedding;
-    if (embRes.ok && Array.isArray(vector)) {
-      report.embeddings = {
-        ok: true,
-        detail: `${embedModel} returned vector of length ${vector.length}`
-      };
-    } else {
-      report.embeddings = {
-        ok: false,
-        detail: `HTTP ${embRes.status}: ${JSON.stringify(embData)}`
-      };
-    }
-  } catch (err) {
-    report.embeddings = { ok: false, detail: err.message };
-  }
-
-  // 3. Test Corporate Gateway Tool Calling with Nova Lite
-  try {
-    const toolRes = await fetch(`${baseUrl}/chat/completions`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${apiKey}`
-      },
-      body: JSON.stringify({
-        model: chatModel,
-        messages: [{ role: 'user', content: 'Delete employee with ID 101' }],
-        tools: [
-          {
-            type: 'function',
-            function: {
-              name: 'request_delete_employee',
-              description: 'Request confirmation to delete an employee by ID',
-              parameters: {
-                type: 'object',
-                properties: { id: { type: 'number' } },
-                required: ['id']
-              }
-            }
+      // 1. Delete requires human confirmation in UI
+      if (fnName === 'request_delete_employee') {
+        const target = structuredRows.find(r => r.id === Number(args.id));
+        if (!target) {
+          return res.json({ reply: `Cannot delete: No employee found with ID #${args.id}.` });
+        }
+        return res.json({
+          reply: `⚠️ Confirm deletion of Employee #${target.id} (${target.first_name} ${target.last_name}, ${target.department})?`,
+          pendingDelete: {
+            id: target.id,
+            name: `${target.first_name} ${target.last_name}`
           }
-        ],
-        tool_choice: 'auto'
-      })
-    });
-    const toolData = await toolRes.json();
-    const calls = toolData?.choices?.[0]?.message?.tool_calls;
-    if (toolRes.ok && Array.isArray(calls) && calls.length > 0) {
-      report.toolCalling = {
-        ok: true,
-        detail: `${chatModel} triggered tool "${calls[0].function.name}" with args ${calls[0].function.arguments}`
-      };
-    } else {
-      report.toolCalling = {
-        ok: false,
-        detail: `HTTP ${toolRes.status}: ${JSON.stringify(toolData?.choices?.[0]?.message || toolData)}`
-      };
-    }
-  } catch (err) {
-    report.toolCalling = { ok: false, detail: err.message };
-  }
+        });
+      }
 
-  res.json(report);
+      // 2. Create Employee Tool
+      let toolResultMsg = '';
+      if (fnName === 'create_employee') {
+        const emp = {
+          id: Number(args.id),
+          first_name: args.first_name,
+          last_name: args.last_name,
+          email: args.email,
+          department: args.department || 'General',
+          salary: Number(args.salary) || 0,
+          notes: args.notes || ''
+        };
+        const vec = await getEmbedding(buildEmployeeText(emp));
+        await pool.query(
+          'INSERT INTO employees (id, first_name, last_name, email, department, salary, notes, embedding) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+          [emp.id, emp.first_name, emp.last_name, emp.email, emp.department, emp.salary, emp.notes, vec]
+        );
+        toolResultMsg = `Successfully created Employee #${emp.id} (${emp.first_name} ${emp.last_name}) and stored vector embedding.`;
+      }
+
+      // 3. Update Employee Tool
+      if (fnName === 'update_employee') {
+        const id = Number(args.id);
+        const existing = structuredRows.find(r => r.id === id);
+        if (!existing) {
+          toolResultMsg = `Failed: No employee found with ID #${id}.`;
+        } else {
+          const merged = {
+            id,
+            first_name: args.first_name || existing.first_name,
+            last_name: args.last_name || existing.last_name,
+            email: args.email || existing.email,
+            department: args.department || existing.department,
+            salary: args.salary !== undefined ? Number(args.salary) : existing.salary,
+            notes: args.notes !== undefined ? args.notes : existing.notes
+          };
+          const vec = await getEmbedding(buildEmployeeText(merged));
+          await pool.query(
+            'UPDATE employees SET first_name = ?, last_name = ?, email = ?, department = ?, salary = ?, notes = ?, embedding = ? WHERE id = ?',
+            [merged.first_name, merged.last_name, merged.email, merged.department, merged.salary, merged.notes, vec, id]
+          );
+          toolResultMsg = `Successfully updated Employee #${id} (${merged.first_name} ${merged.last_name}) and refreshed vector embedding.`;
+        }
+      }
+
+      return res.json({
+        reply: `✓ ${toolResultMsg}`,
+        actionPerformed: true
+      });
+    }
+
+    // Standard RAG Q&A Response
+    res.json({ reply: choice?.content || 'No answer generated.' });
+  } catch (err) {
+    res.status(500).json({ reply: `Agent Error: ${err.message}` });
+  }
 });
 
 const PORT = process.env.PORT || 3000;
