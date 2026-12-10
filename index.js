@@ -76,7 +76,7 @@ app.delete('/api/employees/:id', async (req, res) => {
   }
 });
 
-// 5. DB-RESTRICTED AI CHATBOT ENDPOINT (Grounded strictly on TiDB rows)
+// 5. DB-RESTRICTED AI CHATBOT ENDPOINT (Numeric Casting + Natural Formatting)
 app.post('/api/chat', async (req, res) => {
   const question = (req.body.question || '').trim();
   if (!question) {
@@ -84,10 +84,14 @@ app.post('/api/chat', async (req, res) => {
   }
 
   try {
-    // 1. Fetch live rows from TiDB
-    const [rows] = await pool.query(
+    // 1. Fetch live rows from TiDB and cast salary to a real number
+    const [rawRows] = await pool.query(
       'SELECT id, first_name, last_name, email, department, salary, hire_date FROM employees ORDER BY id ASC'
     );
+    const rows = rawRows.map(r => ({
+      ...r,
+      salary: Number(r.salary)
+    }));
 
     const apiKey = process.env.GENAI_API_KEY;
     const baseUrl = (process.env.GENAI_BASE_URL || '').replace(/\/+$/, '');
@@ -97,11 +101,13 @@ app.post('/api/chat', async (req, res) => {
       return res.json({ reply: 'Missing GENAI_API_KEY or GENAI_BASE_URL in Render Environment Variables.' });
     }
 
-    // 2. Strict grounding prompt so the model only uses TiDB data
-    const systemPrompt = `You are a strict database assistant for an employees table.
-Answer the user's question using ONLY the JSON records provided below.
-Do NOT use outside knowledge or guess missing facts. If the answer cannot be found in the database records, reply: "That information is not available in the employees database."
-Keep answers concise, clear, and accurate.
+    // 2. Improved grounding & formatting prompt
+    const systemPrompt = `You are a helpful database assistant for an employees table.
+Rules:
+1. Answer strictly using ONLY the JSON records provided below. Do not use outside knowledge.
+2. Always respond in clean, concise natural language sentences or bullet points. NEVER output raw JSON or code blocks.
+3. Perform accurate numeric comparisons on the "salary" field. If a filter matches 0 employees, explicitly state that no employees meet that condition (e.g., "No employees currently have a salary below $80,000.").
+4. Only say "That information is not available in the employees database" if the user asks about topics completely unrelated to the table (like weather, sports, or missing columns).
 
 LIVE TIDB RECORDS:
 ${JSON.stringify(rows)}`;
@@ -118,7 +124,7 @@ ${JSON.stringify(rows)}`;
           { role: 'system', content: systemPrompt },
           { role: 'user', content: question }
         ],
-        temperature: 0
+        temperature: 0.1
       })
     });
 
