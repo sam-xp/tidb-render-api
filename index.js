@@ -141,5 +141,108 @@ ${JSON.stringify(rows)}`;
   }
 });
 
+// TEMPORARY PREFLIGHT DIAGNOSTIC ROUTE
+app.get('/api/preflight', async (req, res) => {
+  const report = {
+    tidbVector: { ok: false, detail: '' },
+    embeddings: { ok: false, detail: '' },
+    toolCalling: { ok: false, detail: '' }
+  };
+
+  const apiKey = process.env.GENAI_API_KEY;
+  const baseUrl = (process.env.GENAI_BASE_URL || '').replace(/\/+$/, '');
+  const chatModel = process.env.GENAI_MODEL || 'amazon.nova-lite-v1:0';
+  const embedModel = process.env.EMBEDDING_MODEL || 'amazon.titan-embed-text-v2:0';
+
+  // 1. Test TiDB Vector Support
+  try {
+    const [ver] = await pool.query('SELECT VERSION() AS v');
+    const [vec] = await pool.query("SELECT VEC_COSINE_DISTANCE('[1,0,0]', '[0,1,0]') AS dist");
+    report.tidbVector = {
+      ok: true,
+      detail: `TiDB ${ver[0].v} supports VECTOR (cosine test = ${vec[0].dist})`
+    };
+  } catch (err) {
+    report.tidbVector = { ok: false, detail: err.message };
+  }
+
+  // 2. Test Corporate Gateway /embeddings with Titan v2
+  try {
+    const embRes = await fetch(`${baseUrl}/embeddings`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${apiKey}`
+      },
+      body: JSON.stringify({
+        model: embedModel,
+        input: 'Test employee engineering profile'
+      })
+    });
+    const embData = await embRes.json();
+    const vector = embData?.data?.[0]?.embedding;
+    if (embRes.ok && Array.isArray(vector)) {
+      report.embeddings = {
+        ok: true,
+        detail: `${embedModel} returned vector of length ${vector.length}`
+      };
+    } else {
+      report.embeddings = {
+        ok: false,
+        detail: `HTTP ${embRes.status}: ${JSON.stringify(embData)}`
+      };
+    }
+  } catch (err) {
+    report.embeddings = { ok: false, detail: err.message };
+  }
+
+  // 3. Test Corporate Gateway Tool Calling with Nova Lite
+  try {
+    const toolRes = await fetch(`${baseUrl}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${apiKey}`
+      },
+      body: JSON.stringify({
+        model: chatModel,
+        messages: [{ role: 'user', content: 'Delete employee with ID 101' }],
+        tools: [
+          {
+            type: 'function',
+            function: {
+              name: 'request_delete_employee',
+              description: 'Request confirmation to delete an employee by ID',
+              parameters: {
+                type: 'object',
+                properties: { id: { type: 'number' } },
+                required: ['id']
+              }
+            }
+          }
+        ],
+        tool_choice: 'auto'
+      })
+    });
+    const toolData = await toolRes.json();
+    const calls = toolData?.choices?.[0]?.message?.tool_calls;
+    if (toolRes.ok && Array.isArray(calls) && calls.length > 0) {
+      report.toolCalling = {
+        ok: true,
+        detail: `${chatModel} triggered tool "${calls[0].function.name}" with args ${calls[0].function.arguments}`
+      };
+    } else {
+      report.toolCalling = {
+        ok: false,
+        detail: `HTTP ${toolRes.status}: ${JSON.stringify(toolData?.choices?.[0]?.message || toolData)}`
+      };
+    }
+  } catch (err) {
+    report.toolCalling = { ok: false, detail: err.message };
+  }
+
+  res.json(report);
+});
+
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => console.log(`Server running on port ${PORT}`));
