@@ -139,25 +139,35 @@ app.delete('/api/employees/:id', async (req, res) => {
   }
 });
 
-// 5. RAG + TOOL-CALLING AGENT ENDPOINT
+// 5. RAG + BATCH TOOL-CALLING AGENT ENDPOINT
 const AGENT_TOOLS = [
   {
     type: 'function',
     function: {
-      name: 'create_employee',
-      description: 'Insert a new employee into TiDB with a manual numeric ID.',
+      name: 'create_employees',
+      description: 'Insert one or multiple new employees into TiDB with manual numeric IDs.',
       parameters: {
         type: 'object',
         properties: {
-          id: { type: 'number', description: 'Unique manual numeric ID' },
-          first_name: { type: 'string' },
-          last_name: { type: 'string' },
-          email: { type: 'string' },
-          department: { type: 'string' },
-          salary: { type: 'number' },
-          notes: { type: 'string', description: 'Skills, role summary, or notes' }
+          employees: {
+            type: 'array',
+            description: 'List of employee objects to insert',
+            items: {
+              type: 'object',
+              properties: {
+                id: { type: 'number', description: 'Unique manual numeric ID' },
+                first_name: { type: 'string' },
+                last_name: { type: 'string' },
+                email: { type: 'string' },
+                department: { type: 'string' },
+                salary: { type: 'number' },
+                notes: { type: 'string', description: 'Skills, role summary, or notes' }
+              },
+              required: ['id', 'first_name', 'last_name', 'email']
+            }
+          }
         },
-        required: ['id', 'first_name', 'last_name', 'email']
+        required: ['employees']
       }
     }
   },
@@ -184,14 +194,18 @@ const AGENT_TOOLS = [
   {
     type: 'function',
     function: {
-      name: 'request_delete_employee',
-      description: 'Request human confirmation before deleting an employee by manual ID.',
+      name: 'request_delete_employees',
+      description: 'Request human confirmation before deleting one or more employees by manual ID.',
       parameters: {
         type: 'object',
         properties: {
-          id: { type: 'number', description: 'Manual ID of employee to delete' }
+          ids: {
+            type: 'array',
+            items: { type: 'number' },
+            description: 'List of manual IDs to delete'
+          }
         },
-        required: ['id']
+        required: ['ids']
       }
     }
   }
@@ -214,7 +228,6 @@ app.post('/api/chat', async (req, res) => {
       [queryVec]
     );
 
-    // Also fetch lightweight table metadata for exact counts/math
     const [allRows] = await pool.query(
       'SELECT id, first_name, last_name, email, department, salary, notes FROM employees ORDER BY id ASC'
     );
@@ -223,9 +236,10 @@ app.post('/api/chat', async (req, res) => {
     const systemPrompt = `You are a strict TiDB Database Agent for the employees table.
 Rules:
 1. Answer questions using ONLY the retrieved database records below. Never use outside knowledge or output raw JSON.
-2. When the user asks to add/create, update/change, or delete/remove an employee, ALWAYS call the appropriate tool.
-3. For deletions, call "request_delete_employee" so the user receives a confirmation prompt in the UI.
-4. If creating an employee and the user did not specify a manual ID, email, first name, or last name, ask them to provide the missing fields before calling the tool.
+2. When the user asks to insert/add one or multiple employees, ALWAYS pass all of them inside the "employees" array of "create_employees". Map "employee_id" to "id".
+3. When updating, call "update_employee" for each target ID.
+4. When deleting one or more employees, call "request_delete_employees" with all target IDs so the user gets a confirmation prompt.
+5. If required fields (id, first_name, last_name, email) are missing for an insert, ask the user to provide them first.
 
 TOP SEMANTIC RAG MATCHES (Vector Similarity):
 ${JSON.stringify(ragRows.map(r => ({ ...r, salary: Number(r.salary) })))}
@@ -233,12 +247,6 @@ ${JSON.stringify(ragRows.map(r => ({ ...r, salary: Number(r.salary) })))}
 ALL TABLE RECORDS (For exact counts & numeric salary filters):
 ${JSON.stringify(structuredRows)}`;
 
-    const messages = [
-      { role: 'system', content: systemPrompt },
-      { role: 'user', content: question }
-    ];
-
-    // Step B: Call Nova Lite with Tools
     const aiRes = await fetch(`${BASE_URL}/chat/completions`, {
       method: 'POST',
       headers: {
@@ -247,7 +255,10 @@ ${JSON.stringify(structuredRows)}`;
       },
       body: JSON.stringify({
         model: CHAT_MODEL,
-        messages,
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: question }
+        ],
         tools: AGENT_TOOLS,
         tool_choice: 'auto',
         temperature: 0.1
@@ -262,79 +273,98 @@ ${JSON.stringify(structuredRows)}`;
     const choice = aiData?.choices?.[0]?.message;
     const toolCalls = choice?.tool_calls;
 
-    // Step C: Handle Tool Execution if Agent triggered a CRUD tool
+    // Step B: Execute ALL Tool Calls emitted by the Agent
     if (Array.isArray(toolCalls) && toolCalls.length > 0) {
-      const call = toolCalls[0];
-      const fnName = call.function.name;
-      const args = JSON.parse(call.function.arguments || '{}');
+      const resultsLog = [];
+      let actionPerformed = false;
+      let pendingDeleteIds = [];
 
-      // 1. Delete requires human confirmation in UI
-      if (fnName === 'request_delete_employee') {
-        const target = structuredRows.find(r => r.id === Number(args.id));
-        if (!target) {
-          return res.json({ reply: `Cannot delete: No employee found with ID #${args.id}.` });
-        }
-        return res.json({
-          reply: `⚠️ Confirm deletion of Employee #${target.id} (${target.first_name} ${target.last_name}, ${target.department})?`,
-          pendingDelete: {
-            id: target.id,
-            name: `${target.first_name} ${target.last_name}`
+      for (const call of toolCalls) {
+        const fnName = call.function.name;
+        const args = JSON.parse(call.function.arguments || '{}');
+
+        // 1. Batch or Single Insert
+        if (fnName === 'create_employees' && Array.isArray(args.employees)) {
+          for (const item of args.employees) {
+            try {
+              const emp = {
+                id: Number(item.id),
+                first_name: item.first_name,
+                last_name: item.last_name,
+                email: item.email,
+                department: item.department || 'General',
+                salary: Number(item.salary) || 0,
+                notes: item.notes || ''
+              };
+              const vec = await getEmbedding(buildEmployeeText(emp));
+              await pool.query(
+                'INSERT INTO employees (id, first_name, last_name, email, department, salary, notes, embedding) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+                [emp.id, emp.first_name, emp.last_name, emp.email, emp.department, emp.salary, emp.notes, vec]
+              );
+              resultsLog.push(`✓ Created #${emp.id} (${emp.first_name} ${emp.last_name})`);
+              actionPerformed = true;
+            } catch (rowErr) {
+              resultsLog.push(`✗ Failed #${item.id}: ${rowErr.message}`);
+            }
           }
+        }
+
+        // 2. Update Employee
+        if (fnName === 'update_employee') {
+          const id = Number(args.id);
+          const existing = structuredRows.find(r => r.id === id);
+          if (!existing) {
+            resultsLog.push(`✗ Update failed: No employee found with ID #${id}.`);
+          } else {
+            const merged = {
+              id,
+              first_name: args.first_name || existing.first_name,
+              last_name: args.last_name || existing.last_name,
+              email: args.email || existing.email,
+              department: args.department || existing.department,
+              salary: args.salary !== undefined ? Number(args.salary) : existing.salary,
+              notes: args.notes !== undefined ? args.notes : existing.notes
+            };
+            const vec = await getEmbedding(buildEmployeeText(merged));
+            await pool.query(
+              'UPDATE employees SET first_name = ?, last_name = ?, email = ?, department = ?, salary = ?, notes = ?, embedding = ? WHERE id = ?',
+              [merged.first_name, merged.last_name, merged.email, merged.department, merged.salary, merged.notes, vec, id]
+            );
+            resultsLog.push(`✓ Updated #${id} (${merged.first_name} ${merged.last_name})`);
+            actionPerformed = true;
+          }
+        }
+
+        // 3. Collect Delete Requests for Human Confirmation
+        if (fnName === 'request_delete_employees' && Array.isArray(args.ids)) {
+          for (const rawId of args.ids) {
+            const target = structuredRows.find(r => r.id === Number(rawId));
+            if (target) {
+              pendingDeleteIds.push(target.id);
+            } else {
+              resultsLog.push(`✗ Cannot delete #${rawId}: ID not found.`);
+            }
+          }
+        }
+      }
+
+      if (pendingDeleteIds.length > 0) {
+        return res.json({
+          reply: `${resultsLog.join('\n')}${resultsLog.length ? '\n' : ''}⚠️ Confirm permanent deletion of ID(s): #${pendingDeleteIds.join(', #')}?`,
+          pendingDelete: {
+            id: pendingDeleteIds.join(','),
+            ids: pendingDeleteIds
+          },
+          actionPerformed
         });
       }
 
-      // 2. Create Employee Tool
-      let toolResultMsg = '';
-      if (fnName === 'create_employee') {
-        const emp = {
-          id: Number(args.id),
-          first_name: args.first_name,
-          last_name: args.last_name,
-          email: args.email,
-          department: args.department || 'General',
-          salary: Number(args.salary) || 0,
-          notes: args.notes || ''
-        };
-        const vec = await getEmbedding(buildEmployeeText(emp));
-        await pool.query(
-          'INSERT INTO employees (id, first_name, last_name, email, department, salary, notes, embedding) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-          [emp.id, emp.first_name, emp.last_name, emp.email, emp.department, emp.salary, emp.notes, vec]
-        );
-        toolResultMsg = `Successfully created Employee #${emp.id} (${emp.first_name} ${emp.last_name}) and stored vector embedding.`;
-      }
-
-      // 3. Update Employee Tool
-      if (fnName === 'update_employee') {
-        const id = Number(args.id);
-        const existing = structuredRows.find(r => r.id === id);
-        if (!existing) {
-          toolResultMsg = `Failed: No employee found with ID #${id}.`;
-        } else {
-          const merged = {
-            id,
-            first_name: args.first_name || existing.first_name,
-            last_name: args.last_name || existing.last_name,
-            email: args.email || existing.email,
-            department: args.department || existing.department,
-            salary: args.salary !== undefined ? Number(args.salary) : existing.salary,
-            notes: args.notes !== undefined ? args.notes : existing.notes
-          };
-          const vec = await getEmbedding(buildEmployeeText(merged));
-          await pool.query(
-            'UPDATE employees SET first_name = ?, last_name = ?, email = ?, department = ?, salary = ?, notes = ?, embedding = ? WHERE id = ?',
-            [merged.first_name, merged.last_name, merged.email, merged.department, merged.salary, merged.notes, vec, id]
-          );
-          toolResultMsg = `Successfully updated Employee #${id} (${merged.first_name} ${merged.last_name}) and refreshed vector embedding.`;
-        }
-      }
-
       return res.json({
-        reply: `✓ ${toolResultMsg}`,
-        actionPerformed: true
+        reply: resultsLog.join('\n'),
+        actionPerformed
       });
     }
 
-    // Standard RAG Q&A Response
     res.json({ reply: choice?.content || 'No answer generated.' });
   } catch (err) {
     res.status(500).json({ reply: `Agent Error: ${err.message}` });
