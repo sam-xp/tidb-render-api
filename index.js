@@ -139,35 +139,25 @@ app.delete('/api/employees/:id', async (req, res) => {
   }
 });
 
-// 5. RAG + BATCH TOOL-CALLING AGENT ENDPOINT
+// 5. RAG + MULTI-CALL TOOL AGENT ENDPOINT (Flat Schema for Nova Lite Reliability)
 const AGENT_TOOLS = [
   {
     type: 'function',
     function: {
-      name: 'create_employees',
-      description: 'Insert one or multiple new employees into TiDB with manual numeric IDs.',
+      name: 'create_employee',
+      description: 'Insert ONE new employee into TiDB. Call this tool multiple times in parallel if the user provides multiple employees.',
       parameters: {
         type: 'object',
         properties: {
-          employees: {
-            type: 'array',
-            description: 'List of employee objects to insert',
-            items: {
-              type: 'object',
-              properties: {
-                id: { type: 'number', description: 'Unique manual numeric ID' },
-                first_name: { type: 'string' },
-                last_name: { type: 'string' },
-                email: { type: 'string' },
-                department: { type: 'string' },
-                salary: { type: 'number' },
-                notes: { type: 'string', description: 'Skills, role summary, or notes' }
-              },
-              required: ['id', 'first_name', 'last_name', 'email']
-            }
-          }
+          id: { type: 'number', description: 'Unique manual numeric ID' },
+          first_name: { type: 'string' },
+          last_name: { type: 'string' },
+          email: { type: 'string' },
+          department: { type: 'string' },
+          salary: { type: 'number' },
+          notes: { type: 'string', description: 'Optional skills or notes' }
         },
-        required: ['employees']
+        required: ['id', 'first_name', 'last_name', 'email']
       }
     }
   },
@@ -175,11 +165,11 @@ const AGENT_TOOLS = [
     type: 'function',
     function: {
       name: 'update_employee',
-      description: 'Update an existing employee record by their manual numeric ID.',
+      description: 'Update ONE existing employee by manual numeric ID. Call multiple times if updating multiple employees.',
       parameters: {
         type: 'object',
         properties: {
-          id: { type: 'number', description: 'Target employee manual ID' },
+          id: { type: 'number', description: 'Target manual ID' },
           first_name: { type: 'string' },
           last_name: { type: 'string' },
           email: { type: 'string' },
@@ -194,22 +184,26 @@ const AGENT_TOOLS = [
   {
     type: 'function',
     function: {
-      name: 'request_delete_employees',
-      description: 'Request human confirmation before deleting one or more employees by manual ID.',
+      name: 'request_delete_employee',
+      description: 'Request human confirmation before deleting an employee by manual ID. Call once per ID to delete.',
       parameters: {
         type: 'object',
         properties: {
-          ids: {
-            type: 'array',
-            items: { type: 'number' },
-            description: 'List of manual IDs to delete'
-          }
+          id: { type: 'number', description: 'Manual ID to delete' }
         },
-        required: ['ids']
+        required: ['id']
       }
     }
   }
 ];
+
+function cleanNovaOutput(text) {
+  if (!text) return '';
+  return text
+    .replace(/<thinking>[\s\S]*?<\/thinking>/gi, '')
+    .replace(/<\/?response>/gi, '')
+    .trim();
+}
 
 app.post('/api/chat', async (req, res) => {
   const question = (req.body.question || '').trim();
@@ -234,17 +228,16 @@ app.post('/api/chat', async (req, res) => {
     const structuredRows = allRows.map(r => ({ ...r, salary: Number(r.salary) }));
 
     const systemPrompt = `You are a strict TiDB Database Agent for the employees table.
-Rules:
-1. Answer questions using ONLY the retrieved database records below. Never use outside knowledge or output raw JSON.
-2. When the user asks to insert/add one or multiple employees, ALWAYS pass all of them inside the "employees" array of "create_employees". Map "employee_id" to "id".
-3. When updating, call "update_employee" for each target ID.
-4. When deleting one or more employees, call "request_delete_employees" with all target IDs so the user gets a confirmation prompt.
-5. If required fields (id, first_name, last_name, email) are missing for an insert, ask the user to provide them first.
+CRITICAL RULES:
+1. You CANNOT modify the database by writing text. To insert, update, or delete records, you MUST invoke the provided function tools.
+2. NEVER claim a record was inserted, updated, or deleted unless you are emitting a tool call right now.
+3. If the user provides multiple records (even in SQL tuple format), emit one "create_employee" tool call per record in parallel.
+4. For read-only questions, answer strictly from the retrieved records below without raw JSON or <thinking> tags.
 
-TOP SEMANTIC RAG MATCHES (Vector Similarity):
+TOP SEMANTIC RAG MATCHES:
 ${JSON.stringify(ragRows.map(r => ({ ...r, salary: Number(r.salary) })))}
 
-ALL TABLE RECORDS (For exact counts & numeric salary filters):
+ALL TABLE RECORDS:
 ${JSON.stringify(structuredRows)}`;
 
     const aiRes = await fetch(`${BASE_URL}/chat/completions`, {
@@ -261,7 +254,7 @@ ${JSON.stringify(structuredRows)}`;
         ],
         tools: AGENT_TOOLS,
         tool_choice: 'auto',
-        temperature: 0.1
+        temperature: 0
       })
     });
 
@@ -273,7 +266,7 @@ ${JSON.stringify(structuredRows)}`;
     const choice = aiData?.choices?.[0]?.message;
     const toolCalls = choice?.tool_calls;
 
-    // Step B: Execute ALL Tool Calls emitted by the Agent
+    // Step B: Execute EVERY Tool Call in the array
     if (Array.isArray(toolCalls) && toolCalls.length > 0) {
       const resultsLog = [];
       let actionPerformed = false;
@@ -283,38 +276,34 @@ ${JSON.stringify(structuredRows)}`;
         const fnName = call.function.name;
         const args = JSON.parse(call.function.arguments || '{}');
 
-        // 1. Batch or Single Insert
-        if (fnName === 'create_employees' && Array.isArray(args.employees)) {
-          for (const item of args.employees) {
-            try {
-              const emp = {
-                id: Number(item.id),
-                first_name: item.first_name,
-                last_name: item.last_name,
-                email: item.email,
-                department: item.department || 'General',
-                salary: Number(item.salary) || 0,
-                notes: item.notes || ''
-              };
-              const vec = await getEmbedding(buildEmployeeText(emp));
-              await pool.query(
-                'INSERT INTO employees (id, first_name, last_name, email, department, salary, notes, embedding) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-                [emp.id, emp.first_name, emp.last_name, emp.email, emp.department, emp.salary, emp.notes, vec]
-              );
-              resultsLog.push(`✓ Created #${emp.id} (${emp.first_name} ${emp.last_name})`);
-              actionPerformed = true;
-            } catch (rowErr) {
-              resultsLog.push(`✗ Failed #${item.id}: ${rowErr.message}`);
-            }
+        if (fnName === 'create_employee') {
+          try {
+            const emp = {
+              id: Number(args.id),
+              first_name: args.first_name,
+              last_name: args.last_name,
+              email: args.email,
+              department: args.department || 'General',
+              salary: Number(args.salary) || 0,
+              notes: args.notes || ''
+            };
+            const vec = await getEmbedding(buildEmployeeText(emp));
+            await pool.query(
+              'INSERT INTO employees (id, first_name, last_name, email, department, salary, notes, embedding) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+              [emp.id, emp.first_name, emp.last_name, emp.email, emp.department, emp.salary, emp.notes, vec]
+            );
+            resultsLog.push(`✓ Created #${emp.id} (${emp.first_name} ${emp.last_name})`);
+            actionPerformed = true;
+          } catch (rowErr) {
+            resultsLog.push(`✗ Failed #${args.id}: ${rowErr.message}`);
           }
         }
 
-        // 2. Update Employee
         if (fnName === 'update_employee') {
           const id = Number(args.id);
           const existing = structuredRows.find(r => r.id === id);
           if (!existing) {
-            resultsLog.push(`✗ Update failed: No employee found with ID #${id}.`);
+            resultsLog.push(`✗ Update failed: ID #${id} not found.`);
           } else {
             const merged = {
               id,
@@ -335,15 +324,12 @@ ${JSON.stringify(structuredRows)}`;
           }
         }
 
-        // 3. Collect Delete Requests for Human Confirmation
-        if (fnName === 'request_delete_employees' && Array.isArray(args.ids)) {
-          for (const rawId of args.ids) {
-            const target = structuredRows.find(r => r.id === Number(rawId));
-            if (target) {
-              pendingDeleteIds.push(target.id);
-            } else {
-              resultsLog.push(`✗ Cannot delete #${rawId}: ID not found.`);
-            }
+        if (fnName === 'request_delete_employee') {
+          const target = structuredRows.find(r => r.id === Number(args.id));
+          if (target) {
+            pendingDeleteIds.push(target.id);
+          } else {
+            resultsLog.push(`✗ Cannot delete #${args.id}: ID not found.`);
           }
         }
       }
@@ -365,7 +351,9 @@ ${JSON.stringify(structuredRows)}`;
       });
     }
 
-    res.json({ reply: choice?.content || 'No answer generated.' });
+    // Fallback: Strip <thinking> tags from standard Q&A replies
+    const cleanReply = cleanNovaOutput(choice?.content) || 'No answer generated.';
+    res.json({ reply: cleanReply });
   } catch (err) {
     res.status(500).json({ reply: `Agent Error: ${err.message}` });
   }
