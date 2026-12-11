@@ -537,16 +537,27 @@
       await executeDelete(id);
     }
 
-    async function executeDelete(id, btnContainer = null) {
-      const res = await fetch(`/api/employees/${id}`, { method: 'DELETE' });
-      const json = await res.json();
-      setStatus(json.success ? json.message : json.error, json.success);
-      if (btnContainer) {
-        btnContainer.innerHTML = json.success
-          ? `<span style="color:var(--success); font-weight:600;">✓ ${json.message}</span>`
-          : `<span style="color:var(--error);">${json.error}</span>`;
+    async function executeDelete(idInput, btnContainer = null) {
+      const ids = String(idInput).split(',').map(s => s.trim()).filter(Boolean);
+      let okCount = 0;
+      let lastError = '';
+
+      for (const id of ids) {
+        const res = await fetch(`/api/employees/${id}`, { method: 'DELETE' });
+        const json = await res.json();
+        if (json.success) okCount++;
+        else lastError = json.error;
       }
-      if (json.success) loadEmployees();
+
+      const msg = okCount === ids.length
+        ? `Deleted ${okCount} employee(s) (#${ids.join(', #')}).`
+        : `Deleted ${okCount}/${ids.length}. Error: ${lastError}`;
+
+      setStatus(msg, okCount > 0);
+      if (btnContainer) {
+        btnContainer.innerHTML = `<span style="color:${okCount > 0 ? 'var(--success)' : 'var(--error)'}; font-weight:600;">${msg}</span>`;
+      }
+      if (okCount > 0) loadEmployees();
     }
 
     function toggleChat() {
